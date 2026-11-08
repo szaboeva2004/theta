@@ -416,7 +416,7 @@ data class Btor2TernaryOperation(
   val negated2: Boolean,
   val negated3: Boolean,
 ) : Btor2Operation(nid, sort) {
-  // ITE is bit-vector only; WRITE produces an array, so the result type follows the sort.
+  // ITE may yield a bit-vector or an array, WRITE an array, so the result type follows the sort.
   val value = Decls.Var("ternary_$nid", sort.getType())
 
   override fun getVar(): VarDecl<*>? {
@@ -428,7 +428,10 @@ data class Btor2TernaryOperation(
       Btor2TernaryOperator.ITE -> {
         checkAllTypesEqual(op1.getExpr(), BvExprs.Bv(BooleanArray(1) { true }))
         val op1ExprBool = Eq(getOperandRef(op1, negated1), BvExprs.Bv(BooleanArray(1) { true }))
-        IteExpr.of(op1ExprBool, getOperandRef(op2, negated2), getOperandRef(op3, negated3))
+        val thenExpr = getAnyOperandRef(op2, negated2) as Expr<Type>
+        val elseExpr = getAnyOperandRef(op3, negated3) as Expr<Type>
+        checkAllTypesEqual(thenExpr, elseExpr)
+        IteExpr.of(op1ExprBool, thenExpr, elseExpr)
       }
       Btor2TernaryOperator.WRITE ->
         ArrayWriteExpr.create<Type, Type>(

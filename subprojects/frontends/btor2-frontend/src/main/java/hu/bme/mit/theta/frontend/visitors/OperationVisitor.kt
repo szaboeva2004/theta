@@ -167,7 +167,7 @@ class OperationVisitor(private val circuit: Btor2Circuit) : Btor2BaseVisitor<Bto
   override fun visitTerop(ctx: Btor2Parser.TeropContext): Btor2Node {
     val nid = idVisitor.visit(ctx.id)
     val sid = idVisitor.visit(ctx.sid())
-    // Only write returns an array; ite is bit-vector only (B[1] x B[n] x B[n] -> B[n]).
+    // write returns an array; ite returns the branches' sort, bit-vector or array.
     val sort = circuit.sorts[sid] ?: error("Sort with id $sid not found")
     val op =
       when (ctx.TERNARYOP().text) {
@@ -186,11 +186,12 @@ class OperationVisitor(private val circuit: Btor2Circuit) : Btor2BaseVisitor<Bto
     val opd2 = circuit.nodes[opd2Index] as Btor2Node
     val opd3 = circuit.nodes[opd3Index] as Btor2Node
 
+    // Compare Theta types, not sorts: two sort lines with different sids can declare the same shape.
     if (
       op == Btor2TernaryOperator.ITE &&
-        listOf(sort, opd2.sort, opd3.sort).any { it is Btor2ArraySort }
+        (opd2.sort?.getType() != sort.getType() || opd3.sort?.getType() != sort.getType())
     ) {
-      throw UnsupportedOperationException("ite $nid over arrays is not supported")
+      throw UnsupportedOperationException("ite $nid: branch sorts do not match result sort $sid")
     }
 
     val node = Btor2TernaryOperation(nid, sort, op, opd1, opd2, opd3, negated1, negated2, negated3)
