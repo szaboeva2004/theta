@@ -20,8 +20,11 @@ import hu.bme.mit.theta.core.decl.VarDecl
 import hu.bme.mit.theta.core.stmt.AssignStmt
 import hu.bme.mit.theta.core.stmt.Stmt
 import hu.bme.mit.theta.core.type.Expr
+import hu.bme.mit.theta.core.type.Type
+import hu.bme.mit.theta.core.type.abstracttype.AbstractExprs
 import hu.bme.mit.theta.core.type.anytype.IteExpr
-import hu.bme.mit.theta.core.type.booltype.BoolType
+import hu.bme.mit.theta.core.type.arraytype.ArrayReadExpr
+import hu.bme.mit.theta.core.type.arraytype.ArrayWriteExpr
 import hu.bme.mit.theta.core.type.booltype.IffExpr
 import hu.bme.mit.theta.core.type.booltype.ImplyExpr
 import hu.bme.mit.theta.core.type.bvtype.*
@@ -39,6 +42,12 @@ fun getOperandRef(operand: Btor2Node, negated: Boolean = false): Expr<BvType> {
   }
 }
 
+fun getAnyOperandRef(operand: Btor2Node, negated: Boolean = false): Expr<*> {
+  if (operand.sort !is Btor2ArraySort) return getOperandRef(operand, negated)
+  if (negated) throw UnsupportedOperationException("Negated array operand ${operand.nid}")
+  return operand.getVar()!!.ref
+}
+
 abstract class Btor2Operation(id: UInt, sort: Btor2Sort) : Btor2Node(id, sort) {
   abstract fun getStmt(): Stmt
 }
@@ -50,7 +59,7 @@ data class Btor2UnaryOperation(
   val operator: Btor2UnaryOperator,
   val operand: Btor2Node,
 ) : Btor2Operation(nid, sort) {
-  val value = Decls.Var("unary_$nid", BvExprs.BvType(sort.width.toInt()))
+  val value = Decls.Var("unary_$nid", sort.bvType())
 
   override fun getVar(): VarDecl<*>? {
     return value
@@ -89,14 +98,14 @@ data class Btor2ExtOperation(
   val operand: Btor2Node,
   val w: UInt,
 ) : Btor2Operation(nid, sort) {
-  val value = Decls.Var("ext_$nid", BvExprs.BvType(sort.width.toInt()))
+  val value = Decls.Var("ext_$nid", sort.bvType())
 
   override fun getVar(): VarDecl<*>? {
     return value
   }
 
   override fun getExpr(): Expr<BvType> {
-    val ogLength = operand.sort?.width?.toInt()
+    val ogLength = (operand.sort as? Btor2BitvecSort)?.width?.toInt()
     val wLength = w.toInt()
     val newLength =
       ogLength?.plus(wLength)
@@ -123,7 +132,7 @@ data class Btor2SliceOperation(
   val u: BigInteger,
   val l: BigInteger,
 ) : Btor2Operation(nid, sort) {
-  val value = Decls.Var("slice_$nid", BvExprs.BvType(sort.width.toInt()))
+  val value = Decls.Var("slice_$nid", sort.bvType())
 
   override fun getVar(): VarDecl<*>? {
     return value
@@ -152,7 +161,7 @@ data class Btor2BinaryOperation(
   val opd1_negated: Boolean,
   val opd2_negated: Boolean,
 ) : Btor2Operation(nid, sort) {
-  val value = Decls.Var("binary_$nid", BvExprs.BvType(sort.width.toInt()))
+  val value = Decls.Var("binary_$nid", sort.bvType())
 
   override fun getVar(): VarDecl<*>? {
     return value
@@ -192,7 +201,8 @@ data class Btor2BinaryOperation(
       Btor2BinaryOperator.SLL -> BvShiftLeftExpr.create(op1Expr, op2Expr)
       Btor2BinaryOperator.SRA -> BvArithShiftRightExpr.of(op1Expr, op2Expr)
       Btor2BinaryOperator.SRL -> BvLogicShiftRightExpr.create(op1Expr, op2Expr)
-      Btor2BinaryOperator.READ -> TODO("Read operation not implemented yet")
+      Btor2BinaryOperator.READ ->
+        ArrayReadExpr.create<Type, BvType>(getAnyOperandRef(op1), op2Expr) as Expr<BvType>
     }
   }
 
@@ -229,7 +239,7 @@ data class Btor2BinaryOperation(
       Btor2BinaryOperator.SLL -> AssignStmt.of(value, getExpr())
       Btor2BinaryOperator.SRA -> AssignStmt.of(value, getExpr())
       Btor2BinaryOperator.SRL -> AssignStmt.of(value, getExpr())
-      Btor2BinaryOperator.READ -> TODO("Read operation not implemented yet")
+      Btor2BinaryOperator.READ -> AssignStmt.of(value, getExpr())
     }
   }
 }
@@ -243,13 +253,14 @@ data class Btor2Comparison(
   val opd1_negated: Boolean,
   val opd2_negated: Boolean,
 ) : Btor2Operation(nid, sort) {
-  val value = Decls.Var("comparison_$nid", BvExprs.BvType(sort.width.toInt()))
+  val value = Decls.Var("comparison_$nid", sort.bvType())
 
   override fun getVar(): VarDecl<*>? {
     return value
   }
 
   override fun getExpr(): Expr<BvType> {
+    if (op1.sort is Btor2ArraySort) return arrayEquality()
     val op1_expr = getOperandRef(op1, opd1_negated)
     val op2_expr = getOperandRef(op2, opd2_negated)
     return when (operator) {
@@ -316,6 +327,22 @@ data class Btor2Comparison(
     }
   }
 
+  private fun arrayEquality(): Expr<BvType> {
+    val lhs = getAnyOperandRef(op1, opd1_negated)
+    val rhs = getAnyOperandRef(op2, opd2_negated)
+    val cond =
+      when (operator) {
+        Btor2ComparisonOperator.EQ -> AbstractExprs.Eq(lhs, rhs)
+        Btor2ComparisonOperator.NEQ -> AbstractExprs.Neq(lhs, rhs)
+        else -> throw UnsupportedOperationException("$operator is not defined on arrays")
+      }
+    return IteExpr.of(
+      cond,
+      BvExprs.Bv(BooleanArray(1) { true }),
+      BvExprs.Bv(BooleanArray(1) { false }),
+    )
+  }
+
   override fun <R, P> accept(visitor: Btor2NodeVisitor<R, P>, param: P): R {
     return visitor.visit(this, param)
   }
@@ -346,7 +373,7 @@ data class Btor2Boolean(
   val opd2_negated: Boolean,
 ) : Btor2Operation(nid, sort) {
 
-  val value = Decls.Var("boolean_$nid", BvExprs.BvType(sort.width.toInt()))
+  val value = Decls.Var("boolean_$nid", sort.bvType())
 
   override fun getVar(): VarDecl<*>? {
     return value
@@ -389,22 +416,26 @@ data class Btor2TernaryOperation(
   val negated2: Boolean,
   val negated3: Boolean,
 ) : Btor2Operation(nid, sort) {
-  val value = Decls.Var("ternary_$nid", BvExprs.BvType(sort.width.toInt()))
+  // ITE is bit-vector only; WRITE produces an array, so the result type follows the sort.
+  val value = Decls.Var("ternary_$nid", sort.getType())
 
   override fun getVar(): VarDecl<*>? {
     return value
   }
 
-  override fun getExpr(): Expr<BvType> {
-    checkAllTypesEqual(op1.getExpr(), BvExprs.Bv(BooleanArray(1) { true }))
-    val op1Expr = getOperandRef(op1, negated1)
-    val op1ExprBool = Eq(op1Expr, BvExprs.Bv(BooleanArray(1) { true }))
-    val op2Expr = getOperandRef(op2, negated2)
-    val op3Expr = getOperandRef(op3, negated3)
-
+  override fun getExpr(): Expr<*> {
     return when (operator) {
-      Btor2TernaryOperator.ITE -> IteExpr.of(op1ExprBool as Expr<BoolType>, op2Expr, op3Expr)
-      Btor2TernaryOperator.WRITE -> TODO()
+      Btor2TernaryOperator.ITE -> {
+        checkAllTypesEqual(op1.getExpr(), BvExprs.Bv(BooleanArray(1) { true }))
+        val op1ExprBool = Eq(getOperandRef(op1, negated1), BvExprs.Bv(BooleanArray(1) { true }))
+        IteExpr.of(op1ExprBool, getOperandRef(op2, negated2), getOperandRef(op3, negated3))
+      }
+      Btor2TernaryOperator.WRITE ->
+        ArrayWriteExpr.create<Type, Type>(
+          getAnyOperandRef(op1, negated1),
+          getOperandRef(op2, negated2),
+          getOperandRef(op3, negated3),
+        )
     }
   }
 
@@ -413,9 +444,6 @@ data class Btor2TernaryOperation(
   }
 
   override fun getStmt(): Stmt {
-    return when (operator) {
-      Btor2TernaryOperator.ITE -> AssignStmt.of(value, getExpr())
-      Btor2TernaryOperator.WRITE -> TODO("Write operation not implemented yet")
-    }
+    return AssignStmt.create<Type>(value, getExpr())
   }
 }

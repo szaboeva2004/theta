@@ -112,7 +112,7 @@ public final class ArrayInitExpr<IndexType extends Type, ElemType extends Type>
                                         Tuple2.of(
                                                 objects.get1().eval(val), objects.get2().eval(val)))
                         .collect(Collectors.toList()),
-                elseElem,
+                elseElem.eval(val),
                 type);
     }
 

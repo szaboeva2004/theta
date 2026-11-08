@@ -17,6 +17,9 @@ package hu.bme.mit.theta.frontend.models
 
 import hu.bme.mit.theta.core.decl.VarDecl
 import hu.bme.mit.theta.core.type.Expr
+import hu.bme.mit.theta.core.type.Type
+import hu.bme.mit.theta.core.type.arraytype.ArrayType
+import hu.bme.mit.theta.core.type.bvtype.BvType
 
 interface Btor2NodeVisitor<R, P> {
   fun visit(node: Btor2UnaryOperation, param: P): R
@@ -34,6 +37,8 @@ interface Btor2NodeVisitor<R, P> {
   fun visit(node: Btor2Boolean, param: P): R
 
   fun visit(node: Btor2BitvecSort, param: P): R
+
+  fun visit(node: Btor2ArraySort, param: P): R
 
   fun visit(node: Btor2Input, param: P): R
 
@@ -106,11 +111,25 @@ abstract class Btor2Node(id: UInt, btor2Sort: Btor2Sort? = null) {
   final override fun toString(): String = "${this::class.simpleName}(nid=$nid)"
 }
 
-abstract class Btor2Sort(sid: UInt, width: UInt) {
+abstract class Btor2Sort(sid: UInt) {
   abstract val sid: UInt
-  abstract val width: UInt
+
+  abstract fun getType(): Type
 }
 
-// TODO: Add support for arrays
-data class Btor2BitvecSort(override val sid: UInt, override val width: UInt) :
-  Btor2Sort(sid, width)
+data class Btor2BitvecSort(override val sid: UInt, val width: UInt) : Btor2Sort(sid) {
+  override fun getType(): BvType = BvType.of(width.toInt())
+}
+
+data class Btor2ArraySort(
+  override val sid: UInt,
+  val indexSort: Btor2Sort,
+  val elementSort: Btor2Sort,
+) : Btor2Sort(sid) {
+  override fun getType(): ArrayType<*, *> = ArrayType.of(indexSort.getType(), elementSort.getType())
+}
+
+/** For nodes whose BTOR2 semantics is bit-vector only; fails loudly on an array sort. */
+fun Btor2Sort.bvType(): BvType =
+  (this as? Btor2BitvecSort)?.getType()
+    ?: throw UnsupportedOperationException("Expected a bit-vector sort, got array sort $sid")

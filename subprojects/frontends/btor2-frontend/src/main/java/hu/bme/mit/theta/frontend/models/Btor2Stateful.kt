@@ -21,9 +21,9 @@ import hu.bme.mit.theta.core.stmt.AssignStmt
 import hu.bme.mit.theta.core.stmt.HavocStmt
 import hu.bme.mit.theta.core.stmt.Stmt
 import hu.bme.mit.theta.core.type.Expr
+import hu.bme.mit.theta.core.type.Type
 import hu.bme.mit.theta.core.type.anytype.RefExpr
-import hu.bme.mit.theta.core.type.bvtype.BvExprs
-import hu.bme.mit.theta.core.type.bvtype.BvType
+import hu.bme.mit.theta.core.type.arraytype.ArrayInitExpr
 
 abstract class Btor2Stateful(id: UInt, sort: Btor2Sort, state: Btor2State?, value: Btor2Node?) :
   Btor2Node(id, sort) {
@@ -40,7 +40,7 @@ data class Btor2Input(
   override val state: Btor2State?,
   override val value: Btor2Node?,
 ) : Btor2Stateful(nid, sort, null, null) {
-  val declsVar = Decls.Var("input_$nid", BvExprs.BvType(sort.width.toInt()))
+  val declsVar = Decls.Var("input_$nid", sort.getType())
 
   override fun getVar(): VarDecl<*>? {
     return declsVar
@@ -65,9 +65,9 @@ data class Btor2State(
   override val state: Btor2State?,
   override val value: Btor2Node?,
 ) : Btor2Stateful(nid, sort, null, null) {
-  val declsVar = Decls.Var("state_$nid", BvExprs.BvType(sort.width.toInt()))
+  val declsVar = Decls.Var("state_$nid", sort.getType())
 
-  override fun getVar(): VarDecl<BvType>? {
+  override fun getVar(): VarDecl<*>? {
     return declsVar
   }
 
@@ -90,7 +90,7 @@ data class Btor2Init(
   override val state: Btor2State,
   override val value: Btor2Node,
 ) : Btor2Stateful(nid, sort, state, value) {
-  val declsVar = Decls.Var("init_$nid", BvExprs.BvType(sort.width.toInt()))
+  val declsVar = Decls.Var("init_$nid", sort.getType())
 
   override fun getVar(): VarDecl<*>? {
     return declsVar
@@ -101,7 +101,15 @@ data class Btor2Init(
   }
 
   override fun getStmt(): Stmt {
-    return AssignStmt.of(state.getVar(), value.getExpr() as Expr<BvType>)
+    val stateSort = state.sort
+    // BTOR2 lets an array state be initialised with an element value: every index holds it.
+    val rhs =
+      if (stateSort is Btor2ArraySort && value.sort is Btor2BitvecSort) {
+        ArrayInitExpr.create<Type, Type>(listOf(), value.getExpr(), stateSort.getType())
+      } else {
+        value.getExpr()
+      }
+    return AssignStmt.create<Type>(state.getVar()!!, rhs)
   }
 
   override fun <R, P> accept(visitor: Btor2NodeVisitor<R, P>, param: P): R {
@@ -116,7 +124,7 @@ data class Btor2Next(
   override val value: Btor2Node,
   val negated: Boolean,
 ) : Btor2Stateful(nid, sort, state, value) {
-  val declsVar = Decls.Var("next_$nid", BvExprs.BvType(sort.width.toInt()))
+  val declsVar = Decls.Var("next_$nid", sort.getType())
 
   override fun getVar(): VarDecl<*>? {
     return declsVar
@@ -127,7 +135,7 @@ data class Btor2Next(
   }
 
   override fun getStmt(): Stmt {
-    return AssignStmt.of(state.getVar(), getOperandRef(value, negated))
+    return AssignStmt.create<Type>(state.getVar()!!, getAnyOperandRef(value, negated))
   }
 
   override fun <R, P> accept(visitor: Btor2NodeVisitor<R, P>, param: P): R {

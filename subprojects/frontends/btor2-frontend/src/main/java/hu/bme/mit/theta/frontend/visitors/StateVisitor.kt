@@ -31,7 +31,7 @@ class StateVisitor(private val circuit: Btor2Circuit) : Btor2BaseVisitor<Btor2No
   override fun visitState(ctx: Btor2Parser.StateContext): Btor2Node {
     val nid = idVisitor.visit(ctx.id)
     val sid = idVisitor.visit(ctx.sid())
-    val sort = circuit.sorts[sid] as? Btor2BitvecSort ?: error("Sort with id $sid not found")
+    val sort = circuit.sorts[sid] ?: error("Sort with id $sid not found")
 
     val node = Btor2State(nid, sort, null, null)
     circuit.addNode(node)
@@ -41,7 +41,7 @@ class StateVisitor(private val circuit: Btor2Circuit) : Btor2BaseVisitor<Btor2No
   override fun visitInput(ctx: Btor2Parser.InputContext): Btor2Node {
     val nid = idVisitor.visit(ctx.id)
     val sid = idVisitor.visit(ctx.sid())
-    val sort = circuit.sorts[sid] as? Btor2BitvecSort ?: error("Sort with id $sid not found")
+    val sort = circuit.sorts[sid] ?: error("Sort with id $sid not found")
 
     val node = Btor2Input(nid, sort, null, null)
     circuit.addNode(node)
@@ -51,12 +51,21 @@ class StateVisitor(private val circuit: Btor2Circuit) : Btor2BaseVisitor<Btor2No
   override fun visitInit(ctx: Btor2Parser.InitContext): Btor2Node {
     val nid = idVisitor.visit(ctx.id)
     val sid = idVisitor.visit(ctx.sid())
-    val sort = circuit.sorts[sid] as? Btor2BitvecSort ?: error("Sort with id $sid not found")
+    val sort = circuit.sorts[sid] ?: error("Sort with id $sid not found")
 
     val param1 = circuit.nodes[ctx.param1.NUM().text.toUInt()] as Btor2State
     val param2 = circuit.nodes[ctx.param2.NUM().text.toUInt()] as Btor2Node
 
-    check((param1.sort as Btor2BitvecSort).width == (param2.sort as Btor2BitvecSort).width)
+    val stateSort = param1.sort
+    val valueType = param2.sort?.getType()
+    // An array state may also be initialised with a value of its element sort (constant array).
+    // Types, not sorts, are compared: a file may declare the same sort under several sids.
+    check(
+      valueType == stateSort.getType() ||
+        (stateSort is Btor2ArraySort && valueType == stateSort.elementSort.getType())
+    ) {
+      "init $nid: value sort does not match state sort"
+    }
     val node = Btor2Init(nid, sort, param1, param2)
     circuit.addNode(node)
     return node
@@ -65,7 +74,7 @@ class StateVisitor(private val circuit: Btor2Circuit) : Btor2BaseVisitor<Btor2No
   override fun visitNext(ctx: Btor2Parser.NextContext): Btor2Node {
     val nid = idVisitor.visit(ctx.id)
     val sid = idVisitor.visit(ctx.sid())
-    val sort = circuit.sorts[sid] as? Btor2BitvecSort ?: error("Sort with id $sid not found")
+    val sort = circuit.sorts[sid] ?: error("Sort with id $sid not found")
 
     val param2_id = ctx.param2.text.toInt()
 

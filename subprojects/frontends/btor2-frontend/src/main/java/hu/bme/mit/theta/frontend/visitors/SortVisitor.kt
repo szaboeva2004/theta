@@ -21,7 +21,17 @@ import hu.bme.mit.theta.frontend.models.*
 
 class SortVisitor(private val circuit: Btor2Circuit) : Btor2BaseVisitor<Btor2Sort>() {
   override fun visitSort(ctx: Btor2Parser.SortContext): Btor2Sort {
-    return this.visitBitvec_sort(ctx.bitvec_sort())
+    return ctx.array_sort()?.let { visitArray_sort(it) } ?: visitBitvec_sort(ctx.bitvec_sort())
+  }
+
+  override fun visitArray_sort(ctx: Btor2Parser.Array_sortContext): Btor2Sort {
+    val indexSid = ctx.sid1.NUM().text.toUInt()
+    val elementSid = ctx.sid2.NUM().text.toUInt()
+    val indexSort = circuit.sorts[indexSid] ?: error("Sort with id $indexSid not found")
+    val elementSort = circuit.sorts[elementSid] ?: error("Sort with id $elementSid not found")
+    val sort = Btor2ArraySort(ctx.id.NUM().text.toUInt(), indexSort, elementSort)
+    circuit.addSort(sort)
+    return sort
   }
 
   override fun visitBitvec_sort(ctx: Btor2Parser.Bitvec_sortContext): Btor2Sort {

@@ -105,6 +105,7 @@ class OperationVisitor(private val circuit: Btor2Circuit) : Btor2BaseVisitor<Bto
         "sll" -> Btor2BinaryOperator.SLL
         "sra" -> Btor2BinaryOperator.SRA
         "srl" -> Btor2BinaryOperator.SRL
+        "read" -> Btor2BinaryOperator.READ
         "eq" -> Btor2ComparisonOperator.EQ
         "neq" -> Btor2ComparisonOperator.NEQ
         "slt" -> Btor2ComparisonOperator.SLT
@@ -166,7 +167,8 @@ class OperationVisitor(private val circuit: Btor2Circuit) : Btor2BaseVisitor<Bto
   override fun visitTerop(ctx: Btor2Parser.TeropContext): Btor2Node {
     val nid = idVisitor.visit(ctx.id)
     val sid = idVisitor.visit(ctx.sid())
-    val sort = circuit.sorts[sid] as? Btor2BitvecSort ?: error("Sort with id $sid not found")
+    // Only write returns an array; ite is bit-vector only (B[1] x B[n] x B[n] -> B[n]).
+    val sort = circuit.sorts[sid] ?: error("Sort with id $sid not found")
     val op =
       when (ctx.TERNARYOP().text) {
         "ite" -> Btor2TernaryOperator.ITE
@@ -183,6 +185,13 @@ class OperationVisitor(private val circuit: Btor2Circuit) : Btor2BaseVisitor<Bto
     val opd1 = circuit.nodes[opd1Index] as Btor2Node
     val opd2 = circuit.nodes[opd2Index] as Btor2Node
     val opd3 = circuit.nodes[opd3Index] as Btor2Node
+
+    if (
+      op == Btor2TernaryOperator.ITE &&
+        listOf(sort, opd2.sort, opd3.sort).any { it is Btor2ArraySort }
+    ) {
+      throw UnsupportedOperationException("ite $nid over arrays is not supported")
+    }
 
     val node = Btor2TernaryOperation(nid, sort, op, opd1, opd2, opd3, negated1, negated2, negated3)
     circuit.addNode(node)

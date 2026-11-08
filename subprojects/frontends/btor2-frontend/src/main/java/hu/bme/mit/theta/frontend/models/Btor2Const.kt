@@ -18,7 +18,6 @@ package hu.bme.mit.theta.frontend.models
 import hu.bme.mit.theta.core.decl.Decls
 import hu.bme.mit.theta.core.decl.VarDecl
 import hu.bme.mit.theta.core.type.Expr
-import hu.bme.mit.theta.core.type.bvtype.BvExprs
 import hu.bme.mit.theta.core.type.bvtype.BvType
 
 data class Btor2Const(
@@ -26,7 +25,7 @@ data class Btor2Const(
   val value: BooleanArray,
   override val sort: Btor2Sort,
 ) : Btor2Node(nid, sort) {
-  val declsVar = Decls.Var("const_$nid", BvExprs.BvType(sort.width.toInt()))
+  val declsVar = Decls.Var("const_$nid", sort.bvType())
 
   override fun getVar(): VarDecl<*>? {
     return declsVar
