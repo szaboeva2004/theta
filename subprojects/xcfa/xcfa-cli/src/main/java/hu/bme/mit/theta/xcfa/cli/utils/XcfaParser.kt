@@ -27,6 +27,7 @@ import hu.bme.mit.theta.frontend.ParseContext
 import hu.bme.mit.theta.frontend.RequiresByteAddressedMemoryException
 import hu.bme.mit.theta.frontend.chc.ChcFrontend
 import hu.bme.mit.theta.frontend.litmus2xcfa.LitmusInterpreter
+import hu.bme.mit.theta.frontend.svlib.SvLibFrontend
 import hu.bme.mit.theta.frontend.transformation.ArchitectureConfig
 import hu.bme.mit.theta.frontend.transformation.grammar.preprocess.ArithmeticTrait
 import hu.bme.mit.theta.frontend.visitors.Btor2Visitor
@@ -34,10 +35,14 @@ import hu.bme.mit.theta.llvm2xcfa.ArithmeticType
 import hu.bme.mit.theta.llvm2xcfa.XcfaUtils
 import hu.bme.mit.theta.xcfa.XcfaProperty
 import hu.bme.mit.theta.xcfa.cli.params.*
+import hu.bme.mit.theta.xcfa.cli.witnesstransformation.ApplyWitnessPass
 import hu.bme.mit.theta.xcfa.model.*
 import hu.bme.mit.theta.xcfa.passes.ChcPasses
 import hu.bme.mit.theta.xcfa.passes.ProcedurePassManager
-import hu.bme.mit.theta.xcfa.passes.UnsupportedPointerSplitException
+import hu.bme.mit.theta.xcfa.passes.SvLibPasses
+import hu.bme.mit.theta.xcfa.passes.memory.UnsupportedPointerSplitException
+import hu.bme.mit.theta.xcfa.utils.collectArithmeticTraits
+import hu.bme.mit.theta.xcfa.witnesses.EntryType
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileReader
@@ -124,6 +129,16 @@ fun getXcfa(
           parseContext,
           logger,
           uniqueWarningLogger,
+        )
+      }
+
+      InputType.SVLIB -> {
+        parseContext.isC = false
+        parseSvLib(
+          config.inputConfig.input!!,
+          config.outputConfig.svLibOutputConfig,
+          parseContext,
+          logger,
         )
       }
     }
@@ -218,6 +233,8 @@ private fun parseC(
   logger: Logger,
   uniqueWarningLogger: Logger,
 ): XCFA {
+  val violationWitness = property.witness?.witness?.takeIf { it.entryType == EntryType.VIOLATION }
+  violationWitness?.let { ApplyWitnessPass.checkNoAvoidWaypoints(it) }
   var input =
     if (input.name.endsWith(".yml")) {
       try {
@@ -308,6 +325,8 @@ private fun parseC(
       }
     }
   logger.benchmark("%s", "Arithmetic: ${parseContext.arithmeticTraits}\n")
+  // outside the retry above: reparsing cannot locate a waypoint that this parse did not
+  violationWitness?.let { ApplyWitnessPass.checkAllWaypointsMatched(xcfaFromC, it) }
   return xcfaFromC
 }
 
@@ -348,6 +367,37 @@ private fun parseChc(
       )
     }
   return xcfaBuilder.build()
+}
+
+private fun parseSvLib(
+  input: File,
+  svLibOutputConfig: SvLibOutputConfig,
+  parseContext: ParseContext,
+  logger: Logger,
+): XCFA {
+  val frontend = SvLibFrontend()
+  val xcfa =
+    frontend.buildXcfa(
+      FileInputStream(input),
+      parseContext.metadata::create,
+      logger,
+      SvLibPasses(parseContext, logger),
+    )
+  svLibOutputConfig.generateWitness = svLibOutputConfig.generateWitness || frontend.generateWitness
+  // The portfolios pick solvers and algorithm order from these, as the C frontend records them.
+  xcfa.collectArithmeticTraits().forEach(parseContext::addArithmeticTrait)
+  if (parseContext.arithmetic == ArchitectureConfig.ArithmeticType.efficient) {
+    parseContext.arithmetic =
+      if (
+        ArithmeticTrait.BITWISE in parseContext.arithmeticTraits ||
+          ArithmeticTrait.FLOAT in parseContext.arithmeticTraits
+      )
+        ArchitectureConfig.ArithmeticType.bitvector
+      else ArchitectureConfig.ArithmeticType.integer
+    parseContext.isArithmeticAutoSelected = true
+  }
+  logger.benchmark("%s", "Arithmetic: ${parseContext.arithmeticTraits}\n")
+  return xcfa
 }
 
 private fun parseBTOR2(

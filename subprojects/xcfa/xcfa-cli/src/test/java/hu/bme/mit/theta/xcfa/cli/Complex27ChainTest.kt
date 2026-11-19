@@ -28,9 +28,11 @@ import hu.bme.mit.theta.xcfa.cli.portfolio.ConfigNode
 import hu.bme.mit.theta.xcfa.cli.portfolio.Node
 import hu.bme.mit.theta.xcfa.cli.portfolio.STM
 import hu.bme.mit.theta.xcfa.cli.portfolio.complex27
+import hu.bme.mit.theta.xcfa.cli.portfolio.complex27svlib
 import hu.bme.mit.theta.xcfa.model.XCFA
 import hu.bme.mit.theta.xcfa.model.procedure
 import hu.bme.mit.theta.xcfa.model.xcfa
+import java.io.File
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotEquals
@@ -89,13 +91,16 @@ class Complex27ChainTest {
     program: XCFA,
     parseContext: ParseContext = ParseContext(),
     property: ErrorDetection = ErrorDetection.ERROR_LOCATION,
+    witness: File? = null,
+    inputType: InputType = InputType.C,
   ): STM =
-    complex27(
+    (if (inputType == InputType.SVLIB) ::complex27svlib else ::complex27)(
       program,
       emptySet(),
       parseContext,
       XcfaConfig<SpecFrontendConfig, SpecBackendConfig>(
-        inputConfig = InputConfig(property = XcfaProperty(property)),
+        inputConfig = InputConfig(property = XcfaProperty(property), witness = witness),
+        frontendConfig = FrontendConfig(inputType = inputType),
         debugConfig = DebugConfig(debug = true),
       ),
       NullLogger.getInstance(),
@@ -316,6 +321,27 @@ class Complex27ChainTest {
   }
 
   @Test
+  fun aNonCProgramDoesNotRetryUnderTheCFrontend() {
+    // The retry re-reads the input as C, which only a C input survives.
+    val stm = stmFor(looping(), inputType = InputType.SVLIB)
+    val last = nodesOf(stm).first { it.name == chain(stm).last() }
+    assertTrue(
+      nodesOf(stm).all { it.config.frontendConfig.inputType == InputType.SVLIB },
+      "a configuration re-reads the program under another frontend",
+    )
+    assertTrue(last.name.startsWith("PRED_CART-BW_BIN_ITP"), "last slice was ${last.name}")
+    assertTrue(last.name.contains("mathsat"), "last slice was ${last.name}")
+  }
+
+  @Test
+  fun anSvLibProgramRunsNoBoundedEngine() {
+    for (program in listOf(looping(), loopFree())) {
+      val names = nodesOf(stmFor(program, inputType = InputType.SVLIB)).map { it.name }
+      assertTrue(names.none { it.startsWith("BMC") || it.startsWith("KIND") }, "chain was $names")
+    }
+  }
+
+  @Test
   fun aFloatProgramDoesNotRetryUnderBitvector() {
     // Floats have no bitvector encoding to fall back to.
     val ctx = ParseContext().apply { addArithmeticTrait(ArithmeticTrait.FLOAT) }
@@ -367,5 +393,17 @@ class Complex27ChainTest {
   fun aSmallProgramKeepsThePredicateLeader() {
     val order = chain(stmFor(looping()))
     assertTrue(order.first().startsWith("PRED_CART-BW_BIN_ITP"), "first was ${order.first()}")
+  }
+
+  @Test
+  fun aWitnessSteersTheCegarConfigurationsAlongItsSegments() {
+    fun searches(witness: File?) =
+      nodesOf(stmFor(looping(), witness = witness))
+        .mapNotNull {
+          (it.config.backendConfig.specConfig as? CegarConfig)?.abstractorConfig?.search
+        }
+        .toSet()
+    assertEquals(setOf(Search.SEGMENT_ORDER), searches(File("witness.yml")))
+    assertFalse(Search.SEGMENT_ORDER in searches(null))
   }
 }

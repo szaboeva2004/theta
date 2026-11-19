@@ -44,6 +44,7 @@ import hu.bme.mit.theta.frontend.ParseContext
 import hu.bme.mit.theta.xcfa.ErrorDetection
 import hu.bme.mit.theta.xcfa.ErrorDetection.TERMINATION
 import hu.bme.mit.theta.xcfa.XcfaProperty
+import hu.bme.mit.theta.xcfa.analysis.HintedTrace
 import hu.bme.mit.theta.xcfa.analysis.XcfaAction
 import hu.bme.mit.theta.xcfa.analysis.XcfaProcessState
 import hu.bme.mit.theta.xcfa.analysis.XcfaProcessState.Companion.createLookup
@@ -51,6 +52,14 @@ import hu.bme.mit.theta.xcfa.analysis.XcfaState
 import hu.bme.mit.theta.xcfa.analysis.proof.LocationInvariants
 import hu.bme.mit.theta.xcfa.model.*
 import hu.bme.mit.theta.xcfa.passes.*
+import hu.bme.mit.theta.xcfa.passes.concurrency.MutexToVarPass
+import hu.bme.mit.theta.xcfa.passes.concurrency.RemoveUnnecessaryAtomicBlocksPass
+import hu.bme.mit.theta.xcfa.passes.loops.UnrollPass
+import hu.bme.mit.theta.xcfa.passes.memory.DereferenceToArrayPass
+import hu.bme.mit.theta.xcfa.passes.property.DataRaceToReachabilityPass
+import hu.bme.mit.theta.xcfa.passes.structure.EliminateSelfLoops
+import hu.bme.mit.theta.xcfa.passes.structure.LbePass
+import hu.bme.mit.theta.xcfa.passes.structure.RemoveAbortBranchesPass
 import hu.bme.mit.theta.xcfa.utils.getFlatLabels
 import java.util.*
 
@@ -84,11 +93,11 @@ class XcfaMultiThreadToMonolithicAdapter(
 
   // use model of super class in init expressions since it is optimized further
   private val threads = super.model.staticThreadProcedureMap
-  private lateinit var locVars: Map<StartLabel?, VarDecl<Type>>
+  private lateinit var locVars: Map<ThreadInstance?, VarDecl<Type>>
   private val edgeVar = Decls.Var("__edge_", intType)
-  private lateinit var locs: Map<StartLabel?, Map<XcfaLocation, Int>>
-  private lateinit var edges: Map<StartLabel?, Map<XcfaEdge, Int>>
-  private lateinit var threadIds: Map<StartLabel?, Int>
+  private lateinit var locs: Map<ThreadInstance?, Map<XcfaLocation, Int>>
+  private lateinit var edges: Map<ThreadInstance?, Map<XcfaEdge, Int>>
+  private lateinit var threadIds: Map<ThreadInstance?, Int>
   private val atomicMutex = Decls.Var("__atomic_mutex", intType)
 
   override val monolithicExpr: MonolithicExpr
@@ -112,9 +121,9 @@ class XcfaMultiThreadToMonolithicAdapter(
 
       // Initialize location vars, location and edge mappings
       locVars = threads.keys.associateWith { Decls.Var("__loc_t${threadIds[it]}", intType) }
-      val locs = mutableMapOf<StartLabel?, MutableMap<XcfaLocation, Int>>()
+      val locs = mutableMapOf<ThreadInstance?, MutableMap<XcfaLocation, Int>>()
       var locCounter = 0
-      val edges = mutableMapOf<StartLabel?, MutableMap<XcfaEdge, Int>>()
+      val edges = mutableMapOf<ThreadInstance?, MutableMap<XcfaEdge, Int>>()
       var edgeCounter = 0
       for ((s, proc) in threads) {
         val lm = locs.getOrPut(s) { mutableMapOf() }
@@ -150,84 +159,87 @@ class XcfaMultiThreadToMonolithicAdapter(
                       )
                     )
                   else null,
-                  label.changeVars(varLookUp, parseContext).toStmt(),
                   AssignStmt.of(locVar, cast(smtInt(locMap[target]!!), locVar.type)),
                   AssignStmt.of(edgeVar, cast(smtInt(edges[thread]!![edge]!!), edgeVar.type)),
                 ) +
-                  label.getFlatLabels().flatMap { l ->
-                    when (l) {
-                      is StartLabel -> {
-                        val pidVar = l.pidVar.changeVars(varLookUp)
-                        val startedLocVar = locVars[l]!!
-                        val startedLocMap = locs[l]!!
-                        val startedInitLoc = threads[l]!!.initLoc
-                        listOf(
-                          AssumeStmt.of(Eq(startedLocVar.ref, smtInt(-1))),
-                          AssignStmt.of(
-                            cast(pidVar, pidVar.type),
-                            cast(smtInt(threadIds[l]!!), pidVar.type),
-                          ),
-                          AssignStmt.of(
-                            startedLocVar,
-                            cast(smtInt(startedLocMap[startedInitLoc]!!), startedLocVar.type),
-                          ),
-                        ) +
-                          threads[l]!!
-                            .params
-                            .filter { it.second != ParamDirection.OUT }
-                            .mapIndexed { i, p ->
-                              AssignStmt.of(
-                                cast(p.first.changeVars(varLookUps[l]!!), p.first.type),
-                                cast(l.params[i + 1].changeVars(varLookUp), p.first.type),
-                              )
-                            }
-                      }
-
-                      is JoinLabel -> {
-                        val pidVar = l.pidVar.changeVars(varLookUp)
-                        val potentialJoinedThreads =
-                          threadIds.entries.filter { (start, _) ->
-                            start != null && start.pidVar == l.pidVar
-                          }
-                        val joinCondition =
-                          if (potentialJoinedThreads.isEmpty())
-                            error("No thread found for join with pid var ${l.pidVar}")
-                          else {
-                            And(
-                              potentialJoinedThreads.map { (startLabel, pid) ->
-                                val finalLoc = threads[startLabel]!!.finalLoc
-                                Imply(
-                                  Eq(pidVar.ref, smtInt(pid)),
-                                  if (finalLoc.isPresent) {
-                                    val joinedLocMap = locs[startLabel]!!
-                                    val finalLocValue = joinedLocMap[finalLoc.get()]!!
-                                    val joinedThreadLocVar = locVars[startLabel]!!
-                                    Eq(joinedThreadLocVar.ref, smtInt(finalLocValue))
-                                  } else {
-                                    False()
-                                  },
+                  // A start label passes its arguments as they are at the label: LBE may merge
+                  // later writes to them (e.g. a loop counter increment) into the same edge.
+                  label.getFlatLabels().flatMapIndexed { i, l ->
+                    listOf(l.changeVars(varLookUp, parseContext).toStmt()) +
+                      when (l) {
+                        is StartLabel -> {
+                          val started = ThreadInstance(thread, edge, i)
+                          val pidVar = l.pidVar.changeVars(varLookUp)
+                          val startedLocVar = locVars[started]!!
+                          val startedLocMap = locs[started]!!
+                          val startedInitLoc = threads[started]!!.initLoc
+                          listOf(
+                            AssumeStmt.of(Eq(startedLocVar.ref, smtInt(-1))),
+                            AssignStmt.of(
+                              cast(pidVar, pidVar.type),
+                              cast(smtInt(threadIds[started]!!), pidVar.type),
+                            ),
+                            AssignStmt.of(
+                              startedLocVar,
+                              cast(smtInt(startedLocMap[startedInitLoc]!!), startedLocVar.type),
+                            ),
+                          ) +
+                            threads[started]!!
+                              .params
+                              .filter { it.second != ParamDirection.OUT }
+                              .mapIndexed { j, p ->
+                                AssignStmt.of(
+                                  cast(p.first.changeVars(varLookUps[started]!!), p.first.type),
+                                  cast(l.params[j + 1].changeVars(varLookUp), p.first.type),
                                 )
                               }
+                        }
+
+                        is JoinLabel -> {
+                          val pidVar = l.pidVar.changeVars(varLookUp)
+                          val potentialJoinedThreads =
+                            threadIds.entries.filter { (start, _) ->
+                              start != null && start.startLabel.pidVar == l.pidVar
+                            }
+                          val joinCondition =
+                            if (potentialJoinedThreads.isEmpty())
+                              error("No thread found for join with pid var ${l.pidVar}")
+                            else {
+                              And(
+                                potentialJoinedThreads.map { (startLabel, pid) ->
+                                  val finalLoc = threads[startLabel]!!.finalLoc
+                                  Imply(
+                                    Eq(pidVar.ref, smtInt(pid)),
+                                    if (finalLoc.isPresent) {
+                                      val joinedLocMap = locs[startLabel]!!
+                                      val finalLocValue = joinedLocMap[finalLoc.get()]!!
+                                      val joinedThreadLocVar = locVars[startLabel]!!
+                                      Eq(joinedThreadLocVar.ref, smtInt(finalLocValue))
+                                    } else {
+                                      False()
+                                    },
+                                  )
+                                }
+                              )
+                            }
+                          listOf(AssumeStmt.of(joinCondition))
+                        }
+
+                        is AtomicBeginLabel -> {
+                          listOf(
+                            AssignStmt.of(
+                              atomicMutex,
+                              cast(smtInt(threadIds[thread]!!), atomicMutex.type),
                             )
-                          }
-                        listOf(AssumeStmt.of(joinCondition))
-                      }
-
-                      is AtomicBeginLabel -> {
-                        listOf(
-                          AssignStmt.of(
-                            atomicMutex,
-                            cast(smtInt(threadIds[thread]!!), atomicMutex.type),
                           )
-                        )
-                      }
+                        }
 
-                      is AtomicEndLabel -> {
-                        listOf(AssignStmt.of(atomicMutex, cast(smtInt(-1), atomicMutex.type)))
-                      }
+                        is AtomicEndLabel -> {
+                          listOf(AssignStmt.of(atomicMutex, cast(smtInt(-1), atomicMutex.type)))
+                        }
 
-                      else -> listOf()
-                    }
+                        else -> listOf()
+                      }
                   }
               )
             }
@@ -299,7 +311,11 @@ class XcfaMultiThreadToMonolithicAdapter(
   override fun traceToModelTrace(
     trace: Trace<ExplState, ExprAction>
   ): Trace<XcfaState<PtrState<ExplState>>, XcfaAction> {
-    return Trace.of(trace.states.map(this::valToState), trace.states.drop(1).map(this::valToAction))
+    return HintedTrace.of(
+      trace.states.map(this::valToState),
+      trace.states.drop(1).map(this::valToAction),
+      trace.states,
+    )
   }
 
   override fun proofToModelProof(proof: InvariantProof): LocationInvariants {
@@ -381,15 +397,16 @@ class XcfaMultiThreadToMonolithicAdapter(
     error("No edge found for edge id $edgeVarValue")
   }
 
-  private val XCFA.staticThreadProcedureMap: Map<StartLabel?, XcfaProcedure>
+  private val XCFA.staticThreadProcedureMap: Map<ThreadInstance?, XcfaProcedure>
     get() {
       val initProc = this.initProcedures.first().first
-      return mapOf(null to initProc) + staticThreadProcedureMap(setOf(initProc))
+      return mapOf(null to initProc) + staticThreadProcedureMap(null, setOf(initProc))
     }
 
   private fun XCFA.staticThreadProcedureMap(
-    startedProcedures: Set<XcfaProcedure>
-  ): Map<StartLabel, XcfaProcedure> {
+    parent: ThreadInstance?,
+    startedProcedures: Set<XcfaProcedure>,
+  ): Map<ThreadInstance, XcfaProcedure> {
     val procedure = startedProcedures.last()
     val loopEdges = procedure.loopEdges
     check(loopEdges.all { edge -> edge.label.transformable(true) }) {
@@ -401,7 +418,6 @@ class XcfaMultiThreadToMonolithicAdapter(
       }"
     }
     val nonLoopEdges = procedure.edges - loopEdges
-    val nonLoopLabels = nonLoopEdges.flatMap { it.getFlatLabels() }
     check(nonLoopEdges.all { it.label.transformable(false) }) {
       "XcfaMultiThreadToMonolithicAdapter does not support these labels: ${
         nonLoopEdges
@@ -410,16 +426,18 @@ class XcfaMultiThreadToMonolithicAdapter(
           .toSet()
       }"
     }
-    val startLabels = nonLoopLabels.filterIsInstance<StartLabel>()
-
-    val threads = mutableMapOf<StartLabel, XcfaProcedure>()
-    startLabels.forEach { startLabel ->
-      val startedProcedure = procedures.find { it.name == startLabel.name }!!
-      check(startedProcedure !in startedProcedures) {
-        "Recursion is not allowed in static thread-procedure mapping!"
+    val threads = mutableMapOf<ThreadInstance, XcfaProcedure>()
+    nonLoopEdges.forEach { edge ->
+      edge.getFlatLabels().forEachIndexed { i, startLabel ->
+        if (startLabel !is StartLabel) return@forEachIndexed
+        val startedProcedure = procedures.find { it.name == startLabel.name }!!
+        check(startedProcedure !in startedProcedures) {
+          "Recursion is not allowed in static thread-procedure mapping!"
+        }
+        val instance = ThreadInstance(parent, edge, i)
+        threads[instance] = startedProcedure
+        threads.putAll(staticThreadProcedureMap(instance, startedProcedures + startedProcedure))
       }
-      threads[startLabel] = startedProcedure
-      threads.putAll(staticThreadProcedureMap(startedProcedures + startedProcedure))
     }
     return threads
   }
@@ -435,4 +453,18 @@ class XcfaMultiThreadToMonolithicAdapter(
       is JoinLabel -> !inLoop
       else -> false
     }
+}
+
+/**
+ * One started thread: the start label at [labelIndex] among the flat labels of [startEdge], run by
+ * the [parent] thread (null for the init procedure). Start labels alone cannot be the key: copies
+ * from an unrolled loop are equal, and a procedure started twice repeats its own start labels.
+ */
+private data class ThreadInstance(
+  val parent: ThreadInstance?,
+  val startEdge: XcfaEdge,
+  val labelIndex: Int,
+) {
+  val startLabel: StartLabel
+    get() = startEdge.getFlatLabels()[labelIndex] as StartLabel
 }

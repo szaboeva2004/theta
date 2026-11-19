@@ -19,9 +19,12 @@ import hu.bme.mit.theta.common.logging.Logger
 import hu.bme.mit.theta.frontend.ParseContext
 import hu.bme.mit.theta.frontend.transformation.ArchitectureConfig.ArithmeticType
 import hu.bme.mit.theta.frontend.transformation.ArchitectureConfig.MemoryModelType
+import hu.bme.mit.theta.frontend.transformation.grammar.preprocess.ArithmeticTrait
 import hu.bme.mit.theta.graphsolver.patterns.constraints.MCM
 import hu.bme.mit.theta.xcfa.ErrorDetection.DATA_RACE
 import hu.bme.mit.theta.xcfa.ErrorDetection.ERROR_LOCATION
+import hu.bme.mit.theta.xcfa.ErrorDetection.MEMCLEANUP
+import hu.bme.mit.theta.xcfa.ErrorDetection.MEMSAFETY
 import hu.bme.mit.theta.xcfa.ErrorDetection.OVERFLOW
 import hu.bme.mit.theta.xcfa.analysis.oc.AutoConflictFinderConfig
 import hu.bme.mit.theta.xcfa.analysis.oc.OcDecisionProcedureType
@@ -39,8 +42,8 @@ import hu.bme.mit.theta.xcfa.cli.params.Search.*
 import hu.bme.mit.theta.xcfa.cli.portfolio.MainTrait.*
 import hu.bme.mit.theta.xcfa.cli.runConfig
 import hu.bme.mit.theta.xcfa.model.XCFA
-import hu.bme.mit.theta.xcfa.passes.LbePass.LbeLevel.LBE_LOCAL
-import hu.bme.mit.theta.xcfa.passes.LbePass.LbeLevel.NO_LBE
+import hu.bme.mit.theta.xcfa.passes.structure.LbePass.LbeLevel.LBE_LOCAL
+import hu.bme.mit.theta.xcfa.passes.structure.LbePass.LbeLevel.NO_LBE
 
 private const val YICES = "JavaSMT:YICES2"
 
@@ -85,6 +88,7 @@ fun multithreadPortfolio27(
 
   fun getStm(inProcess: Boolean): STM {
     val edges = LinkedHashSet<Edge>()
+    val sliced = mutableSetOf<ConfigNode>()
 
     val multithreadCegarBaseConfig =
       baseConfig.copy(
@@ -92,22 +96,17 @@ fun multithreadPortfolio27(
         frontendConfig = baseConfig.frontendConfig.copy(lbeLevel = LBE_LOCAL),
       )
 
-    /**
-     * An OC configuration as measured on the ConcurrencySafety category, with an explicit
-     * arithmetic and memory model, so the program is re-read rather than reusing the portfolio's
-     * encoding. Data races are checked natively, which needs IDL. No LBE: an edge is one atomic
-     * unit for OC (and `LbePass` disables non-local LBE for multithreaded programs anyway).
-     */
-    fun oc(
+    fun ocNode(
       solver: String,
       decisionProcedure: OcDecisionProcedureType,
-      memoryModel: MemoryModelType,
+      memoryModel: MemoryModelType?,
       timeoutMs: Long,
-      arithmetic: ArithmeticType = ArithmeticType.bitvector,
+      arithmetic: ArithmeticType,
+      ptrSizeInMemory: Boolean,
     ): ConfigNode {
       val solverName = solver.substringAfter(':').lowercase()
       val name =
-        "MULTITHREAD_OC_${decisionProcedure}_${arithmetic}_${memoryModel}_$solverName-$inProcess"
+        "MULTITHREAD_OC_${decisionProcedure}_${arithmetic}_${memoryModel ?: "auto"}_$solverName-$inProcess"
       return ConfigNode(
         name,
         XcfaConfig(
@@ -116,6 +115,7 @@ fun multithreadPortfolio27(
             baseConfig.frontendConfig.copy(
               lbeLevel = NO_LBE,
               enableDataRaceToReachability = false,
+              ptrSizeInMemory = ptrSizeInMemory,
               // a fresh instance per node: the frontend rewrites the memory model on its fallbacks
               specConfig =
                 (baseConfig.frontendConfig.specConfig ?: CFrontendConfig()).copy(
@@ -142,6 +142,58 @@ fun multithreadPortfolio27(
         ),
         checker,
       )
+    }
+
+    /**
+     * An OC configuration as measured on the ConcurrencySafety category, with an explicit
+     * arithmetic, so the program is re-read rather than reusing the portfolio's encoding. Data
+     * races are checked natively, which needs IDL. No LBE: an edge is one atomic unit for OC (and
+     * `LbePass` disables non-local LBE for multithreaded programs anyway).
+     *
+     * The memory model is left to the frontend, which starts from `multi` (more addresses known to
+     * be disjoint) and falls back to `flat` and `bytes` on what it cannot build; a model pinned by
+     * an earlier fallback is kept. The checker may still refuse a model the frontend built, so the
+     * step comes with its retries under each stronger model, see [link].
+     *
+     * With a [slice], a step not pinned to `flat` or stronger runs only that long first, and also
+     * moves on to `flat` after a timeout, with the rest of [timeoutMs]: OC often ends quickly under
+     * `flat` on programs where it times out under `multi`.
+     */
+    fun oc(
+      solver: String,
+      decisionProcedure: OcDecisionProcedureType,
+      timeoutMs: Long,
+      arithmetic: ArithmeticType = ArithmeticType.bitvector,
+      ptrSizeInMemory: Boolean = false,
+      slice: Long? = null,
+    ): List<ConfigNode> {
+      val pinned = (baseConfig.frontendConfig.specConfig as? CFrontendConfig)?.memoryModel
+      val stronger = MemoryModelType.entries.filter { it > (pinned ?: MemoryModelType.multi) }
+      val sliceMs = slice?.takeIf { pinned == null || pinned == MemoryModelType.multi }
+      // bytes has no integer encoding: such a step is left out under it
+      return (listOf(pinned) + stronger)
+        .filter { it != MemoryModelType.bytes || arithmetic != ArithmeticType.integer }
+        .mapIndexed { i, model ->
+          val ms = if (sliceMs == null) timeoutMs else if (i == 0) sliceMs else timeoutMs - sliceMs
+          ocNode(solver, decisionProcedure, model, ms, arithmetic, ptrSizeInMemory).also {
+            if (i == 0 && sliceMs != null) sliced.add(it)
+          }
+        }
+    }
+
+    /**
+     * Links the memory models of an OC step: a failure other than a timeout retries the step under
+     * the next model, and after the last one goes to [failure]; a timeout goes to [timeout], or
+     * after a [oc] slice to the next model.
+     */
+    fun link(step: List<ConfigNode>, failure: Node, timeout: Node = failure) {
+      step.forEachIndexed { i, node ->
+        val next = step.getOrNull(i + 1) ?: failure
+        val onTimeout = if (node in sliced) next else timeout
+        // the first matching edge is taken, so the non-timeout edge goes first
+        if (next !== onTimeout) edges.add(Edge(node, next, anythingButTimeout))
+        edges.add(Edge(node, onTimeout, anyError))
+      }
     }
 
     val config_MULTITHREAD_EXPL_SEQ_ITP =
@@ -179,8 +231,8 @@ fun multithreadPortfolio27(
         multithreadCegarBaseConfig.adaptConfig(
           inProcess = inProcess,
           domain = PRED_CART,
-          abstractionSolver = "Z3:4.13",
-          refinementSolver = "Z3:4.13",
+          abstractionSolver = "Z3:new",
+          refinementSolver = "Z3:new",
           refinement = SEQ_ITP,
           timeoutMs = 0,
         ),
@@ -241,8 +293,8 @@ fun multithreadPortfolio27(
               multithreadCegarBaseConfig.adaptConfig(
                 inProcess = inProcess,
                 domain = PRED_CART,
-                abstractionSolver = "Z3:4.13",
-                refinementSolver = "Z3:4.13",
+                abstractionSolver = "Z3:new",
+                refinementSolver = "Z3:new",
                 refinement = SEQ_ITP,
                 coi = COI,
                 timeoutMs = 0,
@@ -256,26 +308,37 @@ fun multithreadPortfolio27(
           val config_OC =
             if (baseConfig.inputConfig.property.inputProperty == OVERFLOW) {
               val config_OC_PROP_INT =
+                oc("Z3:new", OcDecisionProcedureType.PROPAGATOR, 100_000, ArithmeticType.integer)
+              // The propagator gives up on programs whose reads are matched across addresses.
+              val config_OC_IDL = oc(YICES, OcDecisionProcedureType.IDL, 400_000, slice = 80_000)
+              val config_OC_Z3 = oc("Z3:new", OcDecisionProcedureType.IDL, 300_000)
+              link(config_OC_PROP_INT, config_OC_IDL.first())
+              link(config_OC_IDL, config_OC_Z3.first(), config_MULTITHREAD_EXPL_COI_SEQ_ITP)
+              link(config_OC_Z3, config_MULTITHREAD_EXPL_COI_SEQ_ITP)
+              (config_OC_PROP_INT + config_OC_IDL).first()
+            } else if (
+              baseConfig.inputConfig.property.inputProperty in setOf(MEMSAFETY, MEMCLEANUP)
+            ) {
+              val config_OC_MEM_YICES =
                 oc(
-                  "Z3:new",
-                  OcDecisionProcedureType.PROPAGATOR,
-                  MemoryModelType.flat,
-                  100_000,
-                  ArithmeticType.integer,
+                  YICES,
+                  OcDecisionProcedureType.IDL,
+                  750_000,
+                  ptrSizeInMemory = true,
+                  slice = 600_000,
                 )
-              val config_OC_PROP_BV =
-                oc("Z3:new", OcDecisionProcedureType.PROPAGATOR, MemoryModelType.multi, 100_000)
-              edges.add(Edge(config_OC_PROP_INT, config_OC_PROP_BV, anyError))
-              edges.add(Edge(config_OC_PROP_BV, config_MULTITHREAD_EXPL_COI_SEQ_ITP, anyError))
-              config_OC_PROP_INT
+              // Yices cannot do this under flat if the program joins on a thread's result.
+              val config_OC_MEM = oc("Z3:new", OcDecisionProcedureType.IDL, 100_000)
+              link(config_OC_MEM_YICES, config_OC_MEM.first())
+              link(config_OC_MEM, config_MULTITHREAD_EXPL_COI_SEQ_ITP)
+              config_OC_MEM_YICES.first()
             } else {
-              val config_OC_YICES =
-                oc(YICES, OcDecisionProcedureType.IDL, MemoryModelType.flat, 150_000)
-              val config_OC_Z3 =
-                oc("Z3:new", OcDecisionProcedureType.IDL, MemoryModelType.flat, 100_000)
-              edges.add(Edge(config_OC_YICES, config_OC_Z3, anyError))
-              edges.add(Edge(config_OC_Z3, config_MULTITHREAD_EXPL_COI_SEQ_ITP, anyError))
-              config_OC_YICES
+              val config_OC_YICES = oc(YICES, OcDecisionProcedureType.IDL, 800_000, slice = 60_000)
+              // yices has no arrays, which symbolic mutexes need
+              val config_OC_Z3 = oc("Z3:new", OcDecisionProcedureType.IDL, 400_000)
+              link(config_OC_YICES, config_OC_Z3.first(), config_MULTITHREAD_EXPL_COI_SEQ_ITP)
+              link(config_OC_Z3, config_MULTITHREAD_EXPL_COI_SEQ_ITP)
+              config_OC_YICES.first()
             }
 
           edges.add(
@@ -320,22 +383,20 @@ fun multithreadPortfolio27(
               checker,
             )
 
-          val config_OC_MULTI =
-            oc(YICES, OcDecisionProcedureType.IDL, MemoryModelType.multi, 100_000)
-          val config_OC_FLAT =
-            oc("Z3:new", OcDecisionProcedureType.IDL, MemoryModelType.flat, 100_000)
-          // Only reached when the flat slice failed for a reason other than time, mostly the
-          // frontend rejecting the program: the byte-level memory model encodes some of those.
-          val config_OC_BYTES =
-            oc("Z3:new", OcDecisionProcedureType.IDL, MemoryModelType.bytes, 100_000)
-
-          edges.add(Edge(config_OC_MULTI, config_OC_FLAT, anyError))
-          // the first matching edge is taken, so the non-timeout edge goes first
-          edges.add(Edge(config_OC_FLAT, config_OC_BYTES, anythingButTimeout))
-          edges.add(Edge(config_OC_FLAT, config_MULTITHREAD_PRED_SEQ_ITP, anyError))
-          edges.add(Edge(config_OC_BYTES, config_MULTITHREAD_PRED_SEQ_ITP, anyError))
-
-          config_OC_MULTI
+          if (ArithmeticTrait.ARR in parseContext.arithmeticTraits) {
+            val config_OC_YICES = oc(YICES, OcDecisionProcedureType.IDL, 800_000, slice = 60_000)
+            // yices has no arrays, which symbolic mutexes need
+            val config_OC_Z3 = oc("Z3:new", OcDecisionProcedureType.IDL, 300_000)
+            link(config_OC_YICES, config_OC_Z3.first(), config_MULTITHREAD_PRED_SEQ_ITP)
+            link(config_OC_Z3, config_MULTITHREAD_PRED_SEQ_ITP)
+            config_OC_YICES.first()
+          } else {
+            val config_OC_YICES = oc(YICES, OcDecisionProcedureType.IDL, 100_000)
+            val config_OC_Z3 = oc("Z3:new", OcDecisionProcedureType.IDL, 100_000)
+            link(config_OC_YICES, config_OC_Z3.first())
+            link(config_OC_Z3, config_MULTITHREAD_PRED_SEQ_ITP)
+            config_OC_YICES.first()
+          }
         }
 
         else -> {

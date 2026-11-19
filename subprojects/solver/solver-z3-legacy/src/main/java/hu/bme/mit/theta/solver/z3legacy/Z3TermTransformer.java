@@ -61,9 +61,11 @@ import hu.bme.mit.theta.core.type.fptype.FpGeqExpr;
 import hu.bme.mit.theta.core.type.fptype.FpGtExpr;
 import hu.bme.mit.theta.core.type.fptype.FpIsInfiniteExpr;
 import hu.bme.mit.theta.core.type.fptype.FpIsNanExpr;
+import hu.bme.mit.theta.core.type.fptype.FpIsZeroExpr;
 import hu.bme.mit.theta.core.type.fptype.FpLeqExpr;
 import hu.bme.mit.theta.core.type.fptype.FpLitExpr;
 import hu.bme.mit.theta.core.type.fptype.FpLtExpr;
+import hu.bme.mit.theta.core.type.fptype.FpMathFuncExpr;
 import hu.bme.mit.theta.core.type.fptype.FpMaxExpr;
 import hu.bme.mit.theta.core.type.fptype.FpMinExpr;
 import hu.bme.mit.theta.core.type.fptype.FpMulExpr;
@@ -83,6 +85,7 @@ import hu.bme.mit.theta.core.type.inttype.IntExprs;
 import hu.bme.mit.theta.core.type.inttype.IntLitExpr;
 import hu.bme.mit.theta.core.type.inttype.IntModExpr;
 import hu.bme.mit.theta.core.type.inttype.IntRemExpr;
+import hu.bme.mit.theta.core.type.inttype.IntToBvExpr;
 import hu.bme.mit.theta.core.type.inttype.IntToRatExpr;
 import hu.bme.mit.theta.core.type.inttype.IntType;
 import hu.bme.mit.theta.core.type.rattype.RatToIntExpr;
@@ -164,6 +167,9 @@ final class Z3TermTransformer {
         this.addFunc("fp.rem", this.exprBinaryOperator(FpRemExpr::create));
         this.addFunc("fprem", this.exprBinaryOperator(FpRemExpr::create));
         this.addFunc("fp.abs", this.exprUnaryOperator(FpAbsExpr::create));
+        for (final FpMathFuncExpr.Function f : FpMathFuncExpr.Function.values()) {
+            this.addFunc(f.getLabel(), this.exprUnaryOperator(op -> FpMathFuncExpr.create(f, op)));
+        }
         this.addFunc("fp.leq", this.exprBinaryOperator(FpLeqExpr::create));
         this.addFunc("fp.lt", this.exprBinaryOperator(FpLtExpr::create));
         this.addFunc("fp.geq", this.exprBinaryOperator(FpGeqExpr::create));
@@ -173,6 +179,7 @@ final class Z3TermTransformer {
         this.addFunc("fp.isNaN", this.exprUnaryOperator(FpIsNanExpr::create));
         this.addFunc("isinfinite", this.exprUnaryOperator(FpIsInfiniteExpr::create));
         this.addFunc("fp.isInfinite", this.exprUnaryOperator(FpIsInfiniteExpr::create));
+        this.addFunc("fp.isZero", this.exprUnaryOperator(FpIsZeroExpr::create));
         this.addFunc("fp.roundtoint", this.exprFpUnaryOperator(FpRoundToIntegralExpr::create));
         this.addFunc("fp.roundToIntegral", this.exprFpUnaryOperator(FpRoundToIntegralExpr::create));
         this.addFunc("fp.sqrt", this.exprFpUnaryOperator(FpSqrtExpr::create));
@@ -260,6 +267,23 @@ final class Z3TermTransformer {
                                 roundingmode,
                                 (Expr<BvType>) op,
                                 FpType.of(type.getExponent(), type.getSignificand()),
+                                true);
+                    } else {
+                        throw new Z3Exception("Unsupported:" + op.getType());
+                    }
+                });
+        this.environment.put(
+                Tuple2.of("to_fp_unsigned", 2),
+                (term, model, vars) -> {
+                    FpType type = (FpType) transformSort(term.getSort());
+                    FpRoundingMode roundingmode =
+                            this.getRoundingMode((term.getArgs()[0]).toString());
+                    Expr<?> op = this.transform(term.getArgs()[1], model, vars);
+                    if (op.getType() instanceof BvType) {
+                        return FpFromBvExpr.of(
+                                roundingmode,
+                                (Expr<BvType>) op,
+                                FpType.of(type.getExponent(), type.getSignificand()),
                                 false);
                     } else {
                         throw new Z3Exception("Unsupported:" + op.getType());
@@ -275,6 +299,14 @@ final class Z3TermTransformer {
                             op,
                             FpType.of(type.getExponent(), type.getSignificand()),
                             true);
+                });
+        this.environment.put(
+                Tuple2.of("int_to_bv", 1),
+                (term, model, vars) -> {
+                    BvType type = (BvType) transformSort(term.getSort());
+                    Expr<IntType> op =
+                            (Expr<IntType>) this.transform(term.getArgs()[0], model, vars);
+                    return IntToBvExpr.of(op, type.getSize());
                 });
         this.environment.put(
                 Tuple2.of("extract", 1),
