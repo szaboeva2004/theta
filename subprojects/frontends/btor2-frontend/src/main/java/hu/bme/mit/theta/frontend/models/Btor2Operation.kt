@@ -72,9 +72,9 @@ data class Btor2UnaryOperation(
       Btor2UnaryOperator.INC -> BvAddExpr.create(mutableListOf(getOperandRef(operand), one))
       Btor2UnaryOperator.DEC -> BvSubExpr.create(getOperandRef(operand), one)
       Btor2UnaryOperator.NEG -> BvNegExpr.of(getOperandRef(operand))
-      Btor2UnaryOperator.REDAND -> BvAndExpr.create(valueByBits())
-      Btor2UnaryOperator.REDOR -> BvOrExpr.create(valueByBits())
-      Btor2UnaryOperator.REDXOR -> BvXorExpr.create(valueByBits())
+      Btor2UnaryOperator.REDAND -> throw NotImplementedError("Reduce operations not implemented in Theta.")
+      Btor2UnaryOperator.REDOR -> throw NotImplementedError("Reduce operations not implemented in Theta.")
+      Btor2UnaryOperator.REDXOR -> throw NotImplementedError("Reduce operations not implemented in Theta.")
     }
   }
 
@@ -84,10 +84,6 @@ data class Btor2UnaryOperation(
 
   override fun getStmt(): Stmt {
     return AssignStmt.of(value, getExpr())
-  }
-
-  fun valueByBits(): List<Expr<BvType>> {
-    throw NotImplementedError("Reduce operations not implemented in Theta.")
   }
 }
 

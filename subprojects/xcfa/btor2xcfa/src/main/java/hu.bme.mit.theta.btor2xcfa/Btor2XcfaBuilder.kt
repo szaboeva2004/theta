@@ -44,7 +44,8 @@ class Btor2XcfaBuilder {
 
     val xcfaBuilder = XcfaBuilder("Btor2XCFA")
     parseContext.addArithmeticTrait(ArithmeticTrait.BITWISE)
-
+    if (circuit.sorts.values.any { it is Btor2ArraySort })
+      parseContext.addArithmeticTrait(ArithmeticTrait.ARR)
     val procBuilder =
       XcfaProcedureBuilder(
         "main",

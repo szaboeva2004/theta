@@ -123,49 +123,28 @@ internal fun postVerificationLogging(
             }
           }
 
+          forceEnabledOutput || config.outputConfig.witnessConfig.enabled == WitnessLevel.BTOR2 -> {
+            // Header and violated bad property go first; Btor2WitnessWriter appends the frames.
+            val btor2SatWitnessFile = File(resultFolder, "witness.sat")
+            btor2SatWitnessFile.writeText("sat\n")
+
+            if (safetyResult.isUnsafe && safetyResult.asUnsafe().cex != null) {
+              val trace = retrieveTrace(safetyResult)
+              val concrTrace: Trace<XcfaState<ExplState>, XcfaAction> =
+                concretizeTrace(trace, config, parseContext, logger)
+              val finalStateStr = concrTrace.states.last().sGlobal.toString()
+              val badPropertyIndex = determineViolatedBadProperty(finalStateStr, xcfa!!)
+              btor2SatWitnessFile.appendText("b$badPropertyIndex\n")
+            }
+
+            listOf(Btor2WitnessWriter())
+          }
+
           forceEnabledOutput || config.outputConfig.witnessConfig.enabled == WitnessLevel.ALL -> {
             if (safetyResult.isUnsafe && safetyResult.asUnsafe().cex != null) {
               val trace = retrieveTrace(safetyResult)
               val concrTrace: Trace<XcfaState<ExplState>, XcfaAction> =
                 concretizeTrace(trace, config, parseContext, logger)
-        forceEnabledOutput || config.outputConfig.witnessConfig.enabled == WitnessLevel.BTOR2 -> {
-          val btor2SatWitnessFile = File(resultFolder, "witness.sat")
-          btor2SatWitnessFile.writeText("sat\n")
-
-          if (safetyResult.isUnsafe && safetyResult.asUnsafe().cex != null) {
-            val trace = retrieveTrace(safetyResult)
-            val concrTrace: Trace<XcfaState<ExplState>, XcfaAction> =
-              concretizeTrace(trace, config, parseContext)
-            val finalStateStr = concrTrace.states.last().sGlobal.toString()
-            val badPropertyIndex = determineViolatedBadProperty(finalStateStr, xcfa!!)
-            btor2SatWitnessFile.appendText("b$badPropertyIndex\n")
-          }
-          try {
-            Btor2WitnessWriter()
-              .writeWitness(
-                safetyResult,
-                config.outputConfig.witnessConfig.inputFileForWitness ?: config.inputConfig.input!!,
-                config.inputConfig.property,
-                getSolver(
-                  config.outputConfig.witnessConfig.concretizerSolver,
-                  config.outputConfig.witnessConfig.validateConcretizerSolver,
-                ),
-                parseContext,
-                btor2SatWitnessFile,
-                ltlSpecification,
-                null,
-                logger,
-              )
-          } catch (e: Exception) {
-            logger.info("Could not emit witness as YAML file: ${e.stackTraceToString()}")
-          }
-        }
-
-        forceEnabledOutput || config.outputConfig.witnessConfig.enabled == WitnessLevel.ALL -> {
-          if (safetyResult.isUnsafe && safetyResult.asUnsafe().cex != null) {
-            val trace = retrieveTrace(safetyResult)
-            val concrTrace: Trace<XcfaState<ExplState>, XcfaAction> =
-              concretizeTrace(trace, config, parseContext)
 
               writeTraceAsDot(resultFolder, concrTrace, logger)
 
@@ -205,7 +184,6 @@ internal fun postVerificationLogging(
             "Could not emit witness in the required ${witnessWriter.extension} format: ${e.stackTraceToString()}"
           )
         }
-        else -> {}
       }
 
       if (config.outputConfig.precOutputConfig.serializationMode != PrecSerializationMode.NEVER) {
