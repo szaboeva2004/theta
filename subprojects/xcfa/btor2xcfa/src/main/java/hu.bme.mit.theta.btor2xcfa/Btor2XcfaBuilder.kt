@@ -17,8 +17,10 @@ package hu.bme.mit.theta.btor2xcfa
 
 import hu.bme.mit.theta.common.logging.Logger
 import hu.bme.mit.theta.core.decl.VarDecl
+import hu.bme.mit.theta.core.stmt.AssignStmt
 import hu.bme.mit.theta.core.stmt.AssumeStmt
 import hu.bme.mit.theta.core.stmt.HavocStmt
+import hu.bme.mit.theta.core.type.Type
 import hu.bme.mit.theta.core.type.booltype.BoolExprs
 import hu.bme.mit.theta.core.type.bvtype.BvLitExpr
 import hu.bme.mit.theta.frontend.Btor2BadMetaData
@@ -169,6 +171,33 @@ class Btor2XcfaBuilder {
       }
     }
 
+    // bads whose operand is not an operation
+    circuit.properties.values
+      .filter { property -> property.operand.nid !in circuit.ops.keys }
+      .forEach { badProperty ->
+        badMetaData.badMap[badIndex] = badProperty.operand.getVar()!!
+        procBuilder.createErrorLoc(badMetaData)
+        procBuilder.addEdge(
+          XcfaEdge(
+            lastLoc,
+            procBuilder.errorLoc.get(),
+            StmtLabel(AssumeStmt.of(badProperty.getExpr())),
+            EmptyMetaData,
+          )
+        )
+        newLoc = nextLoc(false, false, false)
+        procBuilder.addEdge(
+          XcfaEdge(
+            lastLoc,
+            newLoc,
+            StmtLabel(AssumeStmt.of(BoolExprs.Not(badProperty.getExpr()))),
+            EmptyMetaData,
+          )
+        )
+        badIndex++
+        lastLoc = newLoc
+      }
+
     // Close circuit (update state values with nexts, havoc otherwise)
     var nexts = circuit.states.values.filter { it is Btor2Next }.toList()
     var statesWithNext = nexts.map { (it as Btor2Next).state }.toSet()
@@ -178,9 +207,37 @@ class Btor2XcfaBuilder {
         .filter { !statesWithNext.contains(it) }
         .toList()
 
+    // BTOR2 updates every state simultaneously, but the edges below run one after another.
+    // A next whose value is an operation node is safe (all ops were computed above, before any
+    // state changed). A next whose value is directly another state (`next b a`, or `next b -a`)
+    // would read that state's NEW value if that state's own next comes first, so its value is
+    // copied into the next's own variable before any state is updated.
+    val nextPosition = nexts.withIndex().associate { (i, n) -> (n as Btor2Next).state to i }
+    val readsUpdatedState =
+      nexts
+        .withIndex()
+        .filter { (i, n) ->
+          val value = (n as Btor2Next).value
+          value is Btor2State && value != n.state && (nextPosition[value] ?: Int.MAX_VALUE) < i
+        }
+        .map { it.value }
+        .toSet()
+
+    readsUpdatedState.forEach {
+      it as Btor2Next
+      newLoc = nextLoc(false, false, false)
+      val snapshot = AssignStmt.create<Type>(it.getVar()!!, getAnyOperandRef(it.value, it.negated))
+      procBuilder.addEdge(XcfaEdge(lastLoc, newLoc, StmtLabel(snapshot), EmptyMetaData))
+      lastLoc = newLoc
+    }
+
     nexts.forEach {
       newLoc = nextLoc(false, false, false)
-      procBuilder.addEdge(XcfaEdge(lastLoc, newLoc, StmtLabel(it.getStmt()), EmptyMetaData))
+      val stmt =
+        if (it in readsUpdatedState)
+          AssignStmt.create<Type>((it as Btor2Next).state.getVar()!!, it.getVar()!!.ref)
+        else it.getStmt()
+      procBuilder.addEdge(XcfaEdge(lastLoc, newLoc, StmtLabel(stmt), EmptyMetaData))
       lastLoc = newLoc
     }
 
