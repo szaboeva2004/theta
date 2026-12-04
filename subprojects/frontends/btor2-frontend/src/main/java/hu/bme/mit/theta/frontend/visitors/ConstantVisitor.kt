@@ -46,8 +46,7 @@ class ConstantVisitor(private val circuit: Btor2Circuit) : Btor2BaseVisitor<Btor
     val sort = circuit.sorts[sid] as? Btor2BitvecSort ?: error("Sort with id $sid not found")
     val value = ctx.NUM().toString()
     val size = sort.width.toInt()
-    val binArray =
-      BigInteger(value, 10).toString(2).padStart(size, '0').map { it == '1' }.toBooleanArray()
+    val binArray = toBits(BigInteger(value, 10), size, allowNegative = true, text = value)
     val node = Btor2Const(nid, binArray, sort)
     circuit.addNode(node)
     return node
@@ -59,11 +58,25 @@ class ConstantVisitor(private val circuit: Btor2Circuit) : Btor2BaseVisitor<Btor
     val sort = circuit.sorts[sid] as? Btor2BitvecSort ?: error("Sort with id $sid not found")
     val value = ctx.NUM().toString()
     val size = sort.width.toInt()
-    val binArray =
-      BigInteger(value, 16).toString(2).padStart(size, '0').map { it == '1' }.toBooleanArray()
+    val binArray = toBits(BigInteger(value, 16), size, allowNegative = false, text = value)
     val node = Btor2Const(nid, binArray, sort)
     circuit.addNode(node)
     return node
+  }
+
+  private fun toBits(
+    value: BigInteger,
+    width: Int,
+    allowNegative: Boolean,
+    text: String,
+  ): BooleanArray {
+    val modulus = BigInteger.ONE.shiftLeft(width)
+    val lowest = if (allowNegative) BigInteger.ONE.shiftLeft(width - 1).negate() else BigInteger.ZERO
+    require(value >= lowest && value < modulus) {
+      "Constant '$text' does not fit into a bit-vector of size $width"
+    }
+    val unsigned = value.mod(modulus)
+    return BooleanArray(width) { i -> unsigned.testBit(width - 1 - i) }
   }
 
   override fun visitFilled_constant(ctx: Btor2Parser.Filled_constantContext): Btor2Const {

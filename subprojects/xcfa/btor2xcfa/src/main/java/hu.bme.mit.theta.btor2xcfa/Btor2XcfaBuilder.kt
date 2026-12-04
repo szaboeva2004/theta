@@ -42,7 +42,8 @@ class Btor2XcfaBuilder {
     parseContext: ParseContext,
     uniqueLogger: Logger,
   ): XCFA {
-    check(circuit.properties.isNotEmpty(), { "Circuit has no error property" })
+    // A circuit with no `bad` is valid BTOR2: no state is bad, so the property holds trivially.
+    // The XCFA then has no error location, and ExecuteConfig reports it safe.
 
     val xcfaBuilder = XcfaBuilder("Btor2XCFA")
     parseContext.addArithmeticTrait(ArithmeticTrait.BITWISE)
