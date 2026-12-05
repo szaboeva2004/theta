@@ -18,40 +18,43 @@ package hu.bme.mit.theta.xcfa.witnesses
 
 import java.io.File
 import java.io.FileOutputStream
-import kotlin.text.get
 
-class Btor2Witness(val maxFrameIndex: Int) {
-  // Key is the name of the input e.g. input_32, the list is all of the values it had
-  private val inputList = mutableMapOf<Int, ArrayList<String>>()
+/** The value of one BTOR2 input in one frame of a btorsim-style witness. */
+sealed interface Btor2WitnessValue {
+  /** A bit-vector value, MSB first, e.g. `0101`. */
+  data class Bitvec(val bits: String) : Btor2WitnessValue
 
-  fun addInputList(currentInputs: List<Pair<Int, String>>) {
-    currentInputs.forEach { (index, value) -> addInput(index, value) }
-  }
+  /**
+   * An array value as explicit `[index] element` pairs (binary strings, MSB first). Indices not
+   * listed are zero in btorsim, so every non-zero element has to be listed.
+   */
+  data class Array(val elements: List<Pair<String, String>>) : Btor2WitnessValue
+}
 
-  fun addInput(index: Int, value: String) {
-    if (!inputList.containsKey(index)) {
-      inputList[index] = ArrayList()
-    }
-    inputList[index]!!.add(value)
-  }
+/**
+ * A btorsim witness body: one frame per step, each mapping an input's position (its index among the
+ * circuit's `input` lines, in declaration order) to its value.
+ */
+class Btor2Witness {
+  private val frames = mutableListOf<Map<Int, Btor2WitnessValue>>()
 
-  fun addEmptyFrame() {
-    inputList.values.forEach { list ->
-      if (list.isNotEmpty()) {
-        list.add(list.last())
-      }
-    }
+  fun addFrame(inputs: Map<Int, Btor2WitnessValue>) {
+    frames.add(inputs.toSortedMap())
   }
 
   fun serialize(witnessFile: File) {
     FileOutputStream(witnessFile, true).bufferedWriter().use { out ->
       out.appendLine("#0")
-      for (frameIndex in 0 until maxFrameIndex) {
+      frames.forEachIndexed { frameIndex, inputs ->
         out.appendLine("@$frameIndex")
-        var iter = 0
-        inputList.forEach { (_, values) ->
-          out.appendLine("$iter ${values.get(frameIndex)}")
-          ++iter
+        inputs.forEach { (position, value) ->
+          when (value) {
+            is Btor2WitnessValue.Bitvec -> out.appendLine("$position ${value.bits}")
+            is Btor2WitnessValue.Array ->
+              value.elements.forEach { (index, element) ->
+                out.appendLine("$position [$index] $element")
+              }
+          }
         }
       }
       out.appendLine(".")
