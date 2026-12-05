@@ -126,7 +126,6 @@ internal fun postVerificationLogging(
           forceEnabledOutput || config.outputConfig.witnessConfig.enabled == WitnessLevel.BTOR2 -> {
             // Header and violated bad property go first; Btor2WitnessWriter appends the frames.
             val btor2SatWitnessFile = File(resultFolder, "witness.sat")
-            btor2SatWitnessFile.writeText("sat\n")
 
             if (safetyResult.isUnsafe && safetyResult.asUnsafe().cex != null) {
               val trace = retrieveTrace(safetyResult)
@@ -134,10 +133,12 @@ internal fun postVerificationLogging(
                 concretizeTrace(trace, config, parseContext, logger)
               val finalStateStr = concrTrace.states.last().sGlobal.toString()
               val badPropertyIndex = determineViolatedBadProperty(finalStateStr, xcfa!!)
-              btor2SatWitnessFile.appendText("b$badPropertyIndex\n")
+              btor2SatWitnessFile.writeText("sat\nb$badPropertyIndex\n")
+              listOf(Btor2WitnessWriter())
+            } else {
+              logger.info("No violation found, so no BTOR2 witness is written.")
+              emptyList()
             }
-
-            listOf(Btor2WitnessWriter())
           }
 
           forceEnabledOutput || config.outputConfig.witnessConfig.enabled == WitnessLevel.ALL -> {
