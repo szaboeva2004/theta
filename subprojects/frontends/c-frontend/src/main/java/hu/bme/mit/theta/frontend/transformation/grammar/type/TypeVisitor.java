@@ -33,6 +33,7 @@ import hu.bme.mit.theta.frontend.transformation.grammar.IncludeHandlingCBaseVisi
 import hu.bme.mit.theta.frontend.transformation.grammar.expression.ExpressionVisitor;
 import hu.bme.mit.theta.frontend.transformation.grammar.preprocess.TypedefVisitor;
 import hu.bme.mit.theta.frontend.transformation.model.declaration.CDeclaration;
+import hu.bme.mit.theta.frontend.transformation.model.statements.CStatement;
 import hu.bme.mit.theta.frontend.transformation.model.types.complex.CComplexType;
 import hu.bme.mit.theta.frontend.transformation.model.types.complex.CVoid;
 import hu.bme.mit.theta.frontend.transformation.model.types.complex.compound.CArray;
@@ -805,11 +806,42 @@ public class TypeVisitor extends IncludeHandlingCBaseVisitor<CSimpleType> {
         return NamedType("double", parseContext, uniqueWarningLogger);
     }
 
+    /**
+     * The simple type a typedef name stands for, as a copy.
+     *
+     * <p>For an array typedef (`typedef unsigned char S[8]`) the resolved type is a {@link CArray},
+     * and a {@link CArray}'s origin represents the array as one extra pointer level on the element
+     * (see {@link CDeclaration#getActualType()}). That origin also carries the typedef's dimensions
+     * ({@link CSimpleType#getTypedefArrayDimensions()}), which {@code
+     * DeclarationVisitor#inheritTypedefArrayDimensions} gives back to every `S a;` -- so taking the
+     * array's origin counted each dimension twice: once as a dimension, once as a pointer level. `S
+     * a;` became `unsigned char *a[8]`: 8-byte elements, `sizeof(a) == 64`, and an element written
+     * as `a[i]` landed 8 bytes apart while a read through `unsigned char *p = a` stepped 1 byte, so
+     * it read a byte the write never touched. Under ILP32 with `int` elements a pointer is as wide
+     * as the element, which is why the earlier `typedef_array_*` fixtures could not see it.
+     *
+     * <p>The fix takes the origin of the element under the typedef's own dimensions instead, and
+     * keeps the dimensions on it, so they are applied exactly once.
+     */
+    private static CSimpleType typedefNameOrigin(CComplexType typedefed) {
+        final List<CStatement> dimensions = typedefed.getOrigin().getTypedefArrayDimensions();
+        if (dimensions.isEmpty()) {
+            return typedefed.getOrigin().copyOf();
+        }
+        CComplexType element = typedefed;
+        for (int i = 0; i < dimensions.size() && element instanceof CArray array; i++) {
+            element = array.getEmbeddedType();
+        }
+        final CSimpleType origin = element.getOrigin().copyOf();
+        origin.setTypedefArrayDimensions(dimensions);
+        return origin;
+    }
+
     @Override
     public CSimpleType visitTypeSpecifierTypedefName(CParser.TypeSpecifierTypedefNameContext ctx) {
         Optional<CComplexType> type = typedefVisitor.getType(ctx.getText());
         if (type.isPresent()) {
-            CSimpleType origin = type.get().getOrigin().copyOf();
+            CSimpleType origin = typedefNameOrigin(type.get());
             origin.setTypedef(false);
             // Whatever pointers the typedef's type has arrived *with* it -- they are not stars of
             // the declaration now being read. `_Atomic` there therefore qualifies the outermost of

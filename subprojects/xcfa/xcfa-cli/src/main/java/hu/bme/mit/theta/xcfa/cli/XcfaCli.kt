@@ -137,7 +137,10 @@ class XcfaCli(private val args: Array<String>) {
       if (config.debugConfig.logLevel == Logger.Level.DISABLE) {
         NullLogger.getInstance()
       } else {
-        ConsoleLogger(config.debugConfig.logLevel)
+        ConsoleLogger(
+          config.debugConfig.logLevel,
+          config.debugConfig.logTimestamps || config.debugConfig.logLevel == Logger.Level.VERBOSE,
+        )
       }
     val uniqueLogger = UniqueWarningLogger(logger)
 

@@ -21,6 +21,11 @@ public final class ConsoleLogger extends BaseLogger {
         super(minLevel);
     }
 
+    /** With {@code timestamps}, every line starts with the milliseconds since JVM start and a tab. */
+    public ConsoleLogger(final Level minLevel, final boolean timestamps) {
+        super(minLevel, timestamps);
+    }
+
     @Override
     protected void writeStr(final String str) {
         System.out.print(str);

@@ -30,7 +30,18 @@ public final class FileLogger extends BaseLogger {
             final boolean instantFlush,
             final boolean append)
             throws FileNotFoundException {
-        super(minLevel);
+        this(minLevel, fileName, instantFlush, append, false);
+    }
+
+    /** With {@code timestamps}, every line starts with the milliseconds since JVM start and a tab. */
+    public FileLogger(
+            final Level minLevel,
+            final String fileName,
+            final boolean instantFlush,
+            final boolean append,
+            final boolean timestamps)
+            throws FileNotFoundException {
+        super(minLevel, timestamps);
         pw = new PrintWriter(new FileOutputStream(fileName, append));
         this.instantFlush = instantFlush;
     }

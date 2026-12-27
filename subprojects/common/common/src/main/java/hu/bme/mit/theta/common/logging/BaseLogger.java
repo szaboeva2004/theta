@@ -15,24 +15,81 @@
  */
 package hu.bme.mit.theta.common.logging;
 
+import java.lang.management.ManagementFactory;
 import java.util.Arrays;
 import java.util.IllegalFormatException;
+import java.util.Locale;
 
-/** Base class for loggers. Only prints entries above a given level. */
+/**
+ * Base class for loggers. Only prints entries above a given level.
+ *
+ * <p>With timestamps enabled, every output line starts with the milliseconds elapsed since the JVM
+ * started and a tab, e.g. {@code "1523.4\tIteration 3"}. Text that continues a line started by an
+ * earlier write (such as {@code "Checking trace..."} followed by {@code "done"}) is not stamped
+ * again.
+ */
 public abstract class BaseLogger implements Logger {
 
     private final Level minLevel;
+    private final boolean timestamps;
+    private final long startNanos;
+    private final double startUptimeMs;
+    private boolean atLineStart = true;
 
     public BaseLogger(final Level minLevel) {
+        this(minLevel, false);
+    }
+
+    public BaseLogger(final Level minLevel, final boolean timestamps) {
         this.minLevel = minLevel;
+        this.timestamps = timestamps;
+        this.startNanos = System.nanoTime();
+        this.startUptimeMs = timestamps ? jvmUptimeMs() : 0;
     }
 
     @Override
     public Logger write(final Level level, final String pattern, final Object... objects) {
         if (level.ordinal() <= minLevel.ordinal()) {
-            writeStr(format(pattern, objects));
+            final String str = format(pattern, objects);
+            if (timestamps) {
+                writeStamped(str);
+            } else {
+                writeStr(str);
+            }
         }
         return this;
+    }
+
+    private synchronized void writeStamped(final String str) {
+        if (str.isEmpty()) {
+            return;
+        }
+        final String stamp =
+                String.format(
+                        Locale.ROOT,
+                        "%.1f\t",
+                        startUptimeMs + (System.nanoTime() - startNanos) / 1_000_000.0);
+        final StringBuilder sb = new StringBuilder(str.length() + 16);
+        int from = 0;
+        while (from < str.length()) {
+            final int nl = str.indexOf('\n', from);
+            final int end = nl < 0 ? str.length() : nl + 1;
+            if (atLineStart) {
+                sb.append(stamp);
+            }
+            sb.append(str, from, end);
+            atLineStart = nl >= 0;
+            from = end;
+        }
+        writeStr(sb.toString());
+    }
+
+    private static double jvmUptimeMs() {
+        try {
+            return ManagementFactory.getRuntimeMXBean().getUptime();
+        } catch (final RuntimeException | LinkageError e) {
+            return 0;
+        }
     }
 
     // Callers interpolate names and solver output into the pattern, which may contain a stray '%'.

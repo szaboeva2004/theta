@@ -963,6 +963,12 @@ data class DebugConfig(
   @Parameter(names = ["--loglevel"], description = "Detailedness of logging")
   var logLevel: Logger.Level = Logger.Level.RESULT,
   @Parameter(
+    names = ["--log-timestamps"],
+    description =
+      "Start every log line with the milliseconds since JVM start and a tab (always on at --loglevel VERBOSE)",
+  )
+  var logTimestamps: Boolean = false,
+  @Parameter(
     names = ["--arg-debug"],
     description = "ARG debug mode (use the web-based debugger for ARG visualization)",
   )
