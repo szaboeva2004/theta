@@ -62,6 +62,7 @@ include(
     "xcfa/litmus2xcfa",
     "xcfa/llvm2xcfa",
     "xcfa/xcfa2chc",
+    "xcfa/xcfa2svlib",
     "xcfa/xcfa-analysis",
     "xcfa/xcfa-cli",
 

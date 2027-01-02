@@ -28,6 +28,7 @@ import hu.bme.mit.theta.xcfa.model.toDot
 import hu.bme.mit.theta.xcfa.toC
 import hu.bme.mit.theta.xcfa2chc.RankingFunction
 import hu.bme.mit.theta.xcfa2chc.toSMT2CHC
+import hu.bme.mit.theta.xcfa2svlib.toSvLib
 import java.io.File
 
 internal fun preAnalysisLogging(
@@ -56,6 +57,10 @@ internal fun preAnalysisLogging(
 
       if (enabled || config.outputConfig.chcOutputConfig.enabled) {
         writeChc(xcfa, resultFolder, config, logger)
+      }
+
+      if (enabled || config.outputConfig.svLibOutputConfig.enabled) {
+        writeSvLib(xcfa, resultFolder, config, logger)
       }
 
       if (enabled || config.outputConfig.xcfaOutputConfig.enabled) {
@@ -115,5 +120,21 @@ private fun writeChc(xcfa: XCFA, resultFolder: File, config: XcfaConfig<*, *>, l
     } catch (e: Exception) {
       logger.info("Could not emit XCFA as CHC file: ${e.stackTraceToString()}")
     }
+  }
+}
+
+private fun writeSvLib(xcfa: XCFA, resultFolder: File, config: XcfaConfig<*, *>, logger: Logger) {
+  val svLibFile = File(resultFolder, "xcfa.svlib")
+  try {
+    // a program left here by an earlier run must not be mistaken for the output of this one
+    svLibFile.delete()
+    val property = config.inputConfig.property.verifiedProperty
+    if (property != ErrorDetection.ERROR_LOCATION)
+      throw UnsupportedOperationException("Property $property cannot be written as SV-LIB")
+    svLibFile.writeText(xcfa.toSvLib())
+  } catch (e: Exception) {
+    if (config.outputConfig.svLibOutputConfig.enabled)
+      logger.result("Could not emit XCFA as SV-LIB file: ${e.message}")
+    logger.info("Could not emit XCFA as SV-LIB file: ${e.stackTraceToString()}")
   }
 }

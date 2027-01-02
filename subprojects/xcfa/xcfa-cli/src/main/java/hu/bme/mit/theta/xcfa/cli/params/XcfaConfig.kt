@@ -910,11 +910,17 @@ data class ChcOutputConfig(
 @Serializable
 data class SvLibOutputConfig(
   @Parameter(
+    names = ["--enable-svlib-serialization"],
+    description =
+      "Write the verification task as an SV-LIB program (xcfa.svlib). Supports the models of BTOR2 circuits.",
+  )
+  var enabled: Boolean = false,
+  @Parameter(
     names = ["--enable-svlib-witness"],
     description =
       "Activates witness generation regardless of the presence of (get-witness) in the input.",
   )
-  var generateWitness: Boolean = false
+  var generateWitness: Boolean = false,
 ) : Config
 
 @Serializable
