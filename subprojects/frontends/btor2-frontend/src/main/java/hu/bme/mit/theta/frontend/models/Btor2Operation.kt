@@ -157,13 +157,18 @@ data class Btor2BinaryOperation(
   val opd1_negated: Boolean,
   val opd2_negated: Boolean,
 ) : Btor2Operation(nid, sort) {
-  val value = Decls.Var("binary_$nid", sort.bvType())
+  // READ yields the element sort, which is an array for nested arrays. The rest are bit-vector only.
+  val value =
+    Decls.Var(
+      "binary_$nid",
+      if (operator == Btor2BinaryOperator.READ) sort.getType() else sort.bvType(),
+    )
 
   override fun getVar(): VarDecl<*>? {
     return value
   }
 
-  override fun getExpr(): Expr<BvType> {
+  override fun getExpr(): Expr<*> {
     val op1Expr = getOperandRef(op1, opd1_negated)
     val op2Expr = getOperandRef(op2, opd2_negated)
 
@@ -198,7 +203,7 @@ data class Btor2BinaryOperation(
       Btor2BinaryOperator.SRA -> BvArithShiftRightExpr.of(op1Expr, op2Expr)
       Btor2BinaryOperator.SRL -> BvLogicShiftRightExpr.create(op1Expr, op2Expr)
       Btor2BinaryOperator.READ ->
-        ArrayReadExpr.create<Type, BvType>(getAnyOperandRef(op1), op2Expr) as Expr<BvType>
+        ArrayReadExpr.create<Type, Type>(getAnyOperandRef(op1), op2Expr)
     }
   }
 
@@ -208,21 +213,21 @@ data class Btor2BinaryOperation(
 
   override fun getStmt(): Stmt {
     return when (operator) {
-      Btor2BinaryOperator.ADD -> AssignStmt.of(value, getExpr())
-      Btor2BinaryOperator.AND -> AssignStmt.of(value, getExpr())
-      Btor2BinaryOperator.NAND -> AssignStmt.of(value, getExpr())
-      Btor2BinaryOperator.NOR -> AssignStmt.of(value, getExpr())
-      Btor2BinaryOperator.OR -> AssignStmt.of(value, getExpr())
-      Btor2BinaryOperator.XNOR -> AssignStmt.of(value, getExpr())
-      Btor2BinaryOperator.XOR -> AssignStmt.of(value, getExpr())
-      Btor2BinaryOperator.MUL -> AssignStmt.of(value, getExpr())
-      Btor2BinaryOperator.SUB -> AssignStmt.of(value, getExpr())
-      Btor2BinaryOperator.UDIV -> AssignStmt.of(value, getExpr())
-      Btor2BinaryOperator.UREM -> AssignStmt.of(value, getExpr())
-      Btor2BinaryOperator.SDIV -> AssignStmt.of(value, getExpr())
-      Btor2BinaryOperator.SREM -> AssignStmt.of(value, getExpr())
-      Btor2BinaryOperator.SMOD -> AssignStmt.of(value, getExpr())
-      Btor2BinaryOperator.CONCAT -> AssignStmt.of(value, getExpr())
+      Btor2BinaryOperator.ADD -> AssignStmt.create<Type>(value, getExpr())
+      Btor2BinaryOperator.AND -> AssignStmt.create<Type>(value, getExpr())
+      Btor2BinaryOperator.NAND -> AssignStmt.create<Type>(value, getExpr())
+      Btor2BinaryOperator.NOR -> AssignStmt.create<Type>(value, getExpr())
+      Btor2BinaryOperator.OR -> AssignStmt.create<Type>(value, getExpr())
+      Btor2BinaryOperator.XNOR -> AssignStmt.create<Type>(value, getExpr())
+      Btor2BinaryOperator.XOR -> AssignStmt.create<Type>(value, getExpr())
+      Btor2BinaryOperator.MUL -> AssignStmt.create<Type>(value, getExpr())
+      Btor2BinaryOperator.SUB -> AssignStmt.create<Type>(value, getExpr())
+      Btor2BinaryOperator.UDIV -> AssignStmt.create<Type>(value, getExpr())
+      Btor2BinaryOperator.UREM -> AssignStmt.create<Type>(value, getExpr())
+      Btor2BinaryOperator.SDIV -> AssignStmt.create<Type>(value, getExpr())
+      Btor2BinaryOperator.SREM -> AssignStmt.create<Type>(value, getExpr())
+      Btor2BinaryOperator.SMOD -> AssignStmt.create<Type>(value, getExpr())
+      Btor2BinaryOperator.CONCAT -> AssignStmt.create<Type>(value, getExpr())
       Btor2BinaryOperator.SADDO -> TODO("Signed addition with overflow not implemented yet")
       Btor2BinaryOperator.SDIVO -> TODO("Signed division with overflow not implemented yet")
       Btor2BinaryOperator.SMULO -> TODO("Signed multiplication with overflow not implemented yet")
@@ -230,12 +235,12 @@ data class Btor2BinaryOperation(
       Btor2BinaryOperator.UADDO -> TODO("Unsigned addition with overflow not implemented yet")
       Btor2BinaryOperator.UMULO -> TODO("Unsigned multiplication with overflow not implemented yet")
       Btor2BinaryOperator.USUBO -> TODO("Unsigned subtraction with overflow not implemented yet")
-      Btor2BinaryOperator.ROL -> AssignStmt.of(value, getExpr())
-      Btor2BinaryOperator.ROR -> AssignStmt.of(value, getExpr())
-      Btor2BinaryOperator.SLL -> AssignStmt.of(value, getExpr())
-      Btor2BinaryOperator.SRA -> AssignStmt.of(value, getExpr())
-      Btor2BinaryOperator.SRL -> AssignStmt.of(value, getExpr())
-      Btor2BinaryOperator.READ -> AssignStmt.of(value, getExpr())
+      Btor2BinaryOperator.ROL -> AssignStmt.create<Type>(value, getExpr())
+      Btor2BinaryOperator.ROR -> AssignStmt.create<Type>(value, getExpr())
+      Btor2BinaryOperator.SLL -> AssignStmt.create<Type>(value, getExpr())
+      Btor2BinaryOperator.SRA -> AssignStmt.create<Type>(value, getExpr())
+      Btor2BinaryOperator.SRL -> AssignStmt.create<Type>(value, getExpr())
+      Btor2BinaryOperator.READ -> AssignStmt.create<Type>(value, getExpr())
     }
   }
 }
